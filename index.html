@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Gum · Rendering lab</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div><p class="eyebrow">GUM / EXPERIMENTS</p><h1>Rendering lab<span>.</span></h1></div>
+        <div class="build"><span class="dot"></span><span id="build-mode">Loading</span> · SVG / CanvasKit</div>
+      </header>
+      <p class="intro">One map. Many points. A repeatable scene for comparing rendering backends.</p>
+
+      <form id="controls">
+        <fieldset id="settings">
+          <div class="controls">
+            <label>Renderer<select name="renderer"><option value="canvaskit">CanvasKit / WebGL2</option><option value="svg">SVG</option></select></label>
+            <label>Points<input name="count" type="number" min="0" max="1000000" step="1" value="10000" list="point-counts" required /></label>
+            <datalist id="point-counts"><option value="1000"></option><option value="10000"></option><option value="50000"></option><option value="100000"></option></datalist>
+            <label>Distribution<select name="distribution"><option value="clusters">City clusters</option><option value="uniform">Uniform sphere</option></select></label>
+            <label>Projection<select name="projection"><option value="naturalEarth1">Natural Earth</option><option value="mercator">Mercator</option><option value="orthographic">Orthographic</option></select></label>
+            <label>Viewport<select name="viewport"><option value="1200,640">1200 × 640</option><option value="1800,960">1800 × 960</option><option value="2400,1280">2400 × 1280</option></select></label>
+            <label>Point size<input name="point_size" type="number" min="0.25" max="20" step="0.25" value="2.5" required /></label>
+            <label>Seed<input name="seed" type="number" min="0" max="4294967295" step="1" value="42" required /></label>
+            <button type="submit" class="primary">Build scene</button>
+          </div>
+          <div class="actions">
+            <div class="run-controls">
+              <button id="benchmark" type="button" disabled>Run benchmark</button>
+              <button id="compare" type="button" disabled>Compare both</button>
+              <label class="inline"><input name="samples" type="number" min="1" max="100" value="10" required /> samples</label>
+              <span class="muted">+ 2 warmups</span>
+            </div>
+            <div class="exports">
+              <button id="export-json" type="button" disabled>Export results ↗</button>
+              <button id="export-svg" type="button" disabled>Save SVG ↗</button>
+            </div>
+          </div>
+        </fieldset>
+      </form>
+
+      <section class="scene-panel" aria-label="Rendered map">
+        <div class="scene-heading"><span id="scene-label">WORLD / 10,000 POINTS</span><span id="scene-size">1200 × 640</span></div>
+        <div class="viewport" id="viewport"><div id="surface" aria-label="World map with synthetic points"></div></div>
+        <div class="scene-footer"><span><i></i> Synthetic points</span><span>Natural Earth geography · world-atlas 110m</span></div>
+      </section>
+
+      <div class="results-heading"><h2>Measurements</h2><p id="status" role="status">Building the initial scene…</p></div>
+      <div class="metrics">
+        <div><span>Data + construction</span><strong id="setup-ms">—</strong><small>Point generation and Gum elements</small></div>
+        <div><span>Layout</span><strong id="layout-ms">—</strong><small>Projection and fragment generation</small></div>
+        <div><span>Renderer preparation</span><strong id="prepare-ms">—</strong><small><span id="prepare-label">Picture recording</span> · <span id="prepare-tail">single sample</span></small></div>
+        <div><span>Mount / submit</span><strong id="mount-ms">—</strong><small><span id="mount-label">Playback + submission</span> · <span id="mount-tail">single sample</span></small></div>
+        <div><span>Frame elapsed</span><strong id="frame-ms">—</strong><small>Render start through two frame callbacks</small></div>
+      </div>
+      <p id="scene-stats" class="scene-stats">Scene statistics will appear after rendering.</p>
+      <p id="engine-stats" class="scene-stats"></p>
+      <section id="comparison" hidden aria-label="Renderer comparison">
+        <div class="results-heading"><h2>Same scene, two renderers</h2><p id="speedup"></p></div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Renderer</th><th>Prepare</th><th>Mount / submit</th><th>Combined CPU</th><th>Frame elapsed</th></tr></thead>
+            <tbody id="comparison-rows"></tbody>
+          </table>
+        </div>
+        <p class="scene-stats">Medians after two warmups per renderer. Combined CPU is preparation + mount; it excludes previous-output cleanup and does not include completed GPU work.</p>
+      </section>
+      <details>
+        <summary>How this benchmark works</summary>
+        <p>Build scene creates fresh Gum elements and a fresh layout pass. The atlas is prepared once at startup. Run benchmark uses the same fragment for two warmups and then the requested number of samples. Each sample creates fresh SVG or records a fresh Skia picture. Compare both alternates renderer order each round and retains separate results. Switching renderer reuses the existing fragment.</p>
+        <p>CanvasKit loads its Wasm engine and creates a WebGL2 surface before measurement. The context and surface are reused across samples; picture resources are released between samples. Engine initialization is shown separately. CanvasKit never falls back to its software surface. Browser WebGL may still use a software driver; the reported driver identifies the actual environment.</p>
+        <p>Frame elapsed includes preparation, mounting, browser work, and frame scheduling. Previous-output cleanup happens before measurement and is recorded separately in raw samples. Frame elapsed is neither a paint timer nor GPU execution time. Keep the tab visible. The map scrolls at its actual CSS pixel dimensions; changing the browser window does not change the scene size.</p>
+        <p>This measures fresh rendering, not retained pan/zoom performance. Clusters are synthetic and may extend over water. Projection clipping can reduce the number of visible points. Export results includes settings, all raw samples, browser, pixel ratio, and displayed dimensions.</p>
+      </details>
+      <footer><span>gum-jsx-gpu</span><span>SVG reference · CanvasKit 0.42 / WebGL2</span></footer>
+    </main>
+    <script type="module" src="./src/app.ts"></script>
+  </body>
+</html>

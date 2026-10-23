@@ -1,0 +1,23 @@
+{
+  "name": "@gum-jsx/gpu",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser rendering experiments for Gum.",
+  "type": "module",
+  "scripts": {
+    "start": "bun server.ts",
+    "dev": "bun --hot server.ts --dev",
+    "build": "bun scripts/build.ts",
+    "test": "bun test/run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gum-jsx/core": "2.1.0",
+    "@gum-jsx/maps": "2.1.0",
+    "canvaskit-wasm": "0.42.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^7"
+  }
+}
