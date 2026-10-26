@@ -1,5 +1,5 @@
 import { basename } from 'node:path'
-import page from './index.html'
+import page from './examples/map/index.html'
 import { build_site } from './scripts/build'
 
 // Measurements default to a production bundle without HMR or runtime freezing.

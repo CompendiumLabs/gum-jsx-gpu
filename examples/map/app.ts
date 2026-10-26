@@ -108,7 +108,7 @@ function show_results(renderer: Renderer) {
     + `${number(counts.paths)} paths · ${number(counts.commands)} path commands · `
     + `${number(counts.fragments)} fragment occurrences`)
   show('engine-stats', renderer.id === 'canvaskit'
-    ? `CanvasKit ${backend?.version} · engine ${milliseconds(Number(backend?.engine_init_ms))} · `
+    ? `CanvasKit ${backend?.version} · setup ${milliseconds(Number(backend?.renderer_init_ms))} · `
       + `surface ${milliseconds(Number(backend?.surface_init_ms))} (excluded) · ${backend?.renderer}`
       + (backend?.skipped_text_runs ? ` · ${backend.skipped_text_runs} live text runs skipped` : '')
     : 'Native SVG · three decimal places · browser painting follows DOM submission')

@@ -1,123 +1,143 @@
-# Gum rendering lab
+# @gum-jsx/gpu
 
-A standalone browser testbed for rendering a world map and many points with Gum.
-Two backends consume the same laid-out scene: native inline SVG and
-CanvasKit 0.42.0 over WebGL2. There is no React, map interaction, or external map
-service. CanvasKit is the default preview; select SVG to check the reference.
+Render completed [Gum](https://github.com/CompendiumLabs/gum-jsx) fragments to a
+browser canvas using CanvasKit 0.42.0 and WebGL2. Like the PNG and PDF backends,
+this package accepts a core `Fragment` and publishes TypeScript source. It has no
+React, map data, or interaction dependency.
 
-## Run
+## Fragment rendering
 
-From the Bun workspace root:
+```ts
+import { LayoutPass, Rect, px } from '@gum-jsx/core'
+import { render_gpu } from '@gum-jsx/gpu'
+
+const fragment = new LayoutPass().layout(
+  new Rect({ width: px(400), height: px(240), fill: '#263e43' }),
+)
+const canvas = document.querySelector<HTMLCanvasElement>('#background')!
+const renderer = await render_gpu(fragment, {
+  canvas,
+  wasm_url: '/assets/canvaskit.wasm',
+  ratio: 2,
+})
+
+// Reuse the context for another completed fragment; no new Wasm initialization.
+renderer.render(fragment)
+
+// When the layer is removed, release its native resources.
+renderer.dispose()
+```
+
+`render_gpu(fragment, options)` loads CanvasKit, creates a renderer, draws once,
+and returns a `Promise<GpuRenderer>`. Subsequent `renderer.render(fragment)` calls
+are synchronous submissions; they do not wait for GPU completion. Each call
+records and releases its own picture. The renderer owns the GPU context and
+surface until `dispose()` is called.
+
+| Option | Behavior |
+| --- | --- |
+| `canvas` | Required `HTMLCanvasElement`, dedicated to this renderer. |
+| `wasm_url` | Required URL for `canvaskit-wasm@0.42.0/bin/canvaskit.wasm`. |
+| `ratio` | Positive backing pixels per fragment unit; defaults to the current `devicePixelRatio`, or `1`. |
+| `background` | Solid CSS color behind each frame; transparent by default. |
+
+The canvas's CSS width and height match the fragment. Backing dimensions are
+rounded up; geometry is scaled by the exact ratio. Dimensions must be positive,
+finite, and within the WebGL implementation's limits. Surface allocation repeats
+only when backing dimensions change. The renderer does not append or remove the
+canvas, change its pointer behavior, or register input handlers. For a background
+layer, set `pointer-events: none` on the canvas and align your overlay separately.
+
+## Wasm asset
+
+Serve the pinned CanvasKit package's **standard** `bin/canvaskit.wasm` from your
+application and pass its URL. The library has no CDN default or bundler-specific
+asset import. Do not substitute a different CanvasKit version or its full build.
+
+The included Bun example bundles the asset like this:
+
+```ts
+import wasm_url from 'canvaskit-wasm/bin/canvaskit.wasm' with { type: 'file' }
+import { create_gpu_renderer } from '@gum-jsx/gpu'
+
+const renderer = await create_gpu_renderer(canvas, { wasm_url })
+```
+
+Applications importing that asset directly should declare `canvaskit-wasm` at
+version `0.42.0` in their own dependencies. Other bundlers can use their asset URL
+loader or copy the file into a static assets directory. Serve it with the
+`application/wasm` content type. CSP must allow loading that URL and WebAssembly
+compilation. Engine initialization is shared for the same URL, including across
+multiple canvases; a failed load can be retried.
+
+Importing `@gum-jsx/gpu` does not access the DOM, load Wasm, or create a context.
+Rendering itself requires a browser with WebGL2. There is no Node rasterizer,
+OffscreenCanvas API, or CanvasKit software fallback. WebGL may still use a software
+driver; `renderer.info.renderer` reports the actual driver.
+
+## Repeated drawing and preparation
+
+`create_gpu_renderer(canvas, options)` initializes the reusable renderer without
+drawing. It accepts the same options as `render_gpu`, with `canvas` supplied as the
+first argument. Use `render()` for ordinary updates, or explicitly retain a frame:
+
+```ts
+const renderer = await create_gpu_renderer(canvas, { wasm_url })
+renderer.resize(fragment.size)          // Optional allocation before measurement
+const frame = renderer.prepare(fragment) // Record once; no surface submission
+frame.draw()                            // Clear, replay, and flush
+frame.draw()                            // Replay without recording again
+frame.dispose()                         // Release this picture
+renderer.dispose()                      // Release remaining pictures and context
+```
+
+A prepared frame belongs to its renderer. `draw()` uses the current surface and
+resizes it to the frame's logical size, so pictures remain usable after another
+fragment changes the canvas size. `resize(size, ratio)` can change the persistent
+sampling ratio. Each draw clears the entire surface; frames do not accumulate.
+
+`renderer.info` reports the CanvasKit version, backend/driver, backing dimensions,
+ratio, and last prepared/drawn frame's skipped live-text count. Each frame also
+exposes `size` and `skipped_text_runs`. `dispose()` is idempotent; using a disposed
+renderer or frame throws. Only one live renderer may own a canvas at a time.
+After disposal the DOM canvas remains available for reuse. Context loss throws;
+dispose the renderer and create another on a fresh canvas (or after browser context
+restoration). Context recovery is not automatic.
+
+## Drawing support
+
+Paths with `M/L/Q/C/Z` commands, rectangles and rounded corners, ellipses,
+fills, strokes/dashes/caps/joins, PNG images, placements, affine transforms, and
+intersecting rectangular/rounded/path clips are supported. Debug overlays are
+lowered through core's shared output preparation. Paths and paints are shared
+within each recording. Native pictures, paths, paints, images, surfaces, and
+contexts are released explicitly.
+
+This is an experimental backend. **Live text is skipped** and counted; outlined
+text and math render as paths. Antialiasing can differ from SVG. Fill and stroke
+alpha are applied separately, so their overlap can differ from SVG element
+opacity. Fragment labels are not drawn. Input handling and React bindings belong
+to the application or an overlaid DOM/SVG layer.
+
+## Map example and development
+
+The [rendering lab](examples/map/README.md) compares this public API with SVG using
+a deterministic world map and many points. Its controls, scene generation, and
+benchmark adapter live entirely under `examples/map/`.
+
+From the workspace root:
 
 ```sh
 bun install
-bun run --cwd gum-jsx-gpu start
+bun run --cwd gum-jsx-gpu start        # Production example at http://localhost:3032
+bun run --cwd gum-jsx-gpu dev          # Example with hot reload
+bun run --cwd gum-jsx-gpu build        # Static example in dist/
+bun run --cwd gum-jsx-gpu typecheck
+bun run --cwd gum-jsx-gpu test         # Import and consumer bundle checks
+bun run --cwd gum-jsx-gpu test:browser # Real WebGL API check at http://localhost:4194
 ```
 
-Open http://localhost:3032. `PORT=3033 bun run --cwd gum-jsx-gpu start` chooses
-another port. The default server builds production assets once, with runtime
-freezing and HMR disabled. Restart it after edits. `bun run --cwd gum-jsx-gpu dev`
-enables hot reload for development; don't compare its timings to production.
-
-Inside this package, `bun run build` writes a static site to `dist/`,
-`bun run typecheck` checks TypeScript, and `bun run test` checks the production
-browser build. Dependencies use the workspace's existing core and maps packages.
-CanvasKit's pinned JavaScript and Wasm are bundled and served locally, including
-in the static build; no CDN is required.
-
-## Scene
-
-The default is 10,000 synthetic points on a 1200 × 640 Natural Earth map.
-Controls select point count (including zero), distribution, projection, size,
-and seed. Press **Build scene** to apply them. **Run benchmark** always uses the
-last built scene. Increasing the point count preserves the smaller dataset as a
-prefix for a fixed seed and distribution. Switching renderer reuses that scene
-without another layout pass. **Compare both** runs both backends, reversing order
-on alternate rounds, and shows their median timings and SVG/CanvasKit ratios.
-
-City clusters are approximate and are not restricted to land. Uniform samples
-cover equal areas of the sphere. Orthographic clipping omits hidden points;
-the displayed count reports generated marker drawings, not source points or
-pixel visibility. Mercator can place points outside the viewport clip.
-
-The atlas is bundled by `@gum-jsx/maps` (world-atlas 2.0.2 / Natural Earth 110m).
-It is prepared once at module initialization. No network requests or fonts are
-needed after loading the application assets. The scene uses ordinary `GeoMap`
-and `Points`, retaining Gum's normal projection, clipping, and fragment structure.
-
-## Measurements
-
-| Value | Work included |
-| --- | --- |
-| Data + construction | Deterministic point generation and fresh Gum element construction. |
-| Layout | A fresh layout pass, geographic projection, and fragment creation. Atlas preparation is excluded. |
-| Renderer preparation | Fresh SVG serialization (three decimal places) or fresh Skia picture recording from the same fragment. |
-| Mount / submit | Parse and insert SVG, or play the Skia picture onto the GPU surface and flush. Also forces browser layout. |
-| Combined CPU | Preparation + mount, using the median of their per-sample sums. Does not wait for GPU completion. |
-| Frame elapsed | Preparation + mount + waiting through two animation-frame callbacks. Includes frame scheduling and a paint opportunity. |
-
-The initial render reports one sample. A benchmark performs two unreported
-warmups, then the requested number of fresh renders of the **same fragment**.
-Renderer preparation, mount, and frame elapsed show medians; preparation and
-mount also show p95. The original data/construction/layout values remain fixed.
-Previous-output teardown happens before the frame starts, so switching from SVG
-does not charge SVG DOM destruction to CanvasKit. Raw samples include `cleanup_ms`
-separately; the comparison excludes it. Export results saves both backends' raw
-samples, setup timings, settings, scene counts, build mode, browser, pixel ratio,
-driver information, and surface/viewport dimensions.
-
-CanvasKit engine loading and surface allocation happen **outside** the measured
-samples and are reported separately. Its WebGL context and surface persist across
-samples; each sample records a fresh picture and deletes the previous picture.
-Path/paint caches exist only within one recording. No cached picture is substituted
-for fresh preparation. Canvas backing pixels follow `devicePixelRatio`, while
-logical geometry and CSS dimensions match SVG. Surface allocation repeats on size
-or device-pixel-ratio changes. Both backends get two warmups per benchmark run.
-
-Frame elapsed is **not GPU time, isolated paint time, or sustained FPS**.
-Keep the tab visible; hiding it aborts a run. Use the same viewport and device
-pixel ratio across comparisons. The scene stays at its actual CSS pixel size in
-a scrolling viewport, so a narrower window can clip the visible area and change
-painting cost. Keep browser zoom and scroll position consistent, avoid concurrent
-benchmarks, and repeat runs to check noise. DevTools can independently identify
-paint and rasterization costs. This baseline replaces the entire SVG; it is not
-an estimate of `gum-jsx-react`'s retained DOM performance. These ratios describe
-this workload and browser, not a universal GPU speedup. A GPU `flush()` submits
-work asynchronously. Frame elapsed also depends on refresh rate and compositor
-scheduling, so it is not a throughput estimate.
-
-## CanvasKit scope
-
-The renderer records paths (including quadratic/cubic curves), rectangles,
-ellipses, fills, strokes/dashes/caps/joins, PNG images, placements, affine transforms,
-and intersecting rectangular/rounded/path clips. Shared marker drawings reuse
-their prepared paint within a recording. Geometry stays at full floating-point
-precision until CanvasKit's float conversion. Antialiasing can differ from SVG.
-Fill and stroke alpha are applied separately; their overlap can differ from SVG's
-element opacity semantics. The map scene uses separate fill and stroke drawings.
-
-**Live text is skipped** and counted in renderer metadata. Outlined text is already
-paths and renders normally. The benchmark scene has no text. This is an experimental
-rendering adapter, not a complete replacement for Gum's SVG backend.
-
-GPU surfaces are created explicitly with `GetWebGLContext`, `MakeWebGLContext`,
-and `MakeOnScreenGLSurface`; there is no CanvasKit software-surface fallback.
-WebGL itself may use a software driver such as SwiftShader, so inspect the driver
-shown below the measurements. WebGL2 creation failures are reported; SVG remains
-available. Context loss requires reloading the page. Native pictures, paths, paints,
-images, surfaces, and contexts are released explicitly rather than relying on GC.
-
-## Adding a renderer
-
-- `src/scene.ts` owns the deterministic scene and layout; it returns a core `Fragment`.
-- `src/renderer.ts` defines initialization, `prepare(fragment) → { mount(host), dispose() }`, and backend metadata.
-- `src/svg.ts` provides the reference backend.
-- `src/canvaskit.ts` owns the Wasm engine, WebGL surface, and picture playback.
-- `src/canvaskit-drawing.ts` converts the fragment into a fresh Skia picture.
-- `src/benchmark.ts` measures fresh backend preparation/mounting without rerunning layout.
-- `src/app.ts` owns the controls, reports, and exports.
-
-The current contract measures fresh rendering; retained-resource redraws should
-be a separate benchmark mode when that work begins. Keep one-time initialization
-outside samples, respect the scene's clips and pixel ratio, and report the actual
-backend rather than silently substituting software rendering.
+The browser check verifies actual pixels, sampling, background, retained pictures
+across resizing, multiple contexts, and explicit resource disposal. The map lab
+keeps initialization outside measured samples and records a fresh picture for each
+sample; its frame elapsed measurement is not a GPU timer or sustained FPS.

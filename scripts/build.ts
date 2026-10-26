@@ -1,7 +1,7 @@
 // Use the same production bundle for the server, static export, and build check.
 export async function build_site(outdir?: string) {
   const result = await Bun.build({
-    entrypoints: [new URL('../index.html', import.meta.url).pathname],
+    entrypoints: [new URL('../examples/map/index.html', import.meta.url).pathname],
     target: 'browser',
     outdir,
     minify: true,

@@ -16,7 +16,7 @@ function rounded_rect(rect: PixelRect, radius: RectRadii): number[] {
   return [...rect_array(rect), ...corners.flatMap(corner => [corner.x, corner.y])]
 }
 
-// Record fresh commands each sample. Caches only share objects within this recording.
+// Record one picture, sharing paths and paints within this recording.
 export function record_fragment(kit: CanvasKit, fragment: Fragment): {
   picture: SkPicture; skipped_text: number
 } {
@@ -85,7 +85,7 @@ export function record_fragment(kit: CanvasKit, fragment: Fragment): {
     if (cached) return cached
     let render: (canvas: Canvas) => void
     if (draw.kind === 'text') {
-      // The benchmark has no live text; outlined glyphs already arrive as paths.
+      // Live text is currently skipped; outlined glyphs already arrive as paths.
       render = () => { skipped_text++ }
     } else if (draw.kind === 'image') {
       const bytes = Uint8Array.from(atob(draw.data.split(',')[1]), char => char.charCodeAt(0))

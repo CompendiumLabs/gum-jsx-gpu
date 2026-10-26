@@ -1,0 +1,76 @@
+import { create_gpu_renderer, render_gpu } from '@gum-jsx/gpu'
+import type { GpuRenderer } from '@gum-jsx/gpu'
+import { make_fragment } from '@gum-jsx/core'
+import type { Fragment } from '@gum-jsx/core'
+import wasm_url from 'canvaskit-wasm/bin/canvaskit.wasm' with { type: 'file' }
+
+// Read actual WebGL pixels immediately after drawing, before buffer presentation.
+function pixel(canvas: HTMLCanvasElement, x: number, y: number): string {
+  const gl = canvas.getContext('webgl2')!, rgba = new Uint8Array(4)
+  gl.readPixels(x, canvas.height - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba)
+  return [...rgba].join(',')
+}
+function check(condition: boolean, message: string): void {
+  if (!condition) throw new Error(message)
+}
+function throws(action: () => void): boolean {
+  try { action(); return false } catch { return true }
+}
+
+// Exercise the public resource lifecycle on two independent GPU canvases.
+async function run() {
+  const first = document.querySelector<HTMLCanvasElement>('#first')!
+  const second = document.querySelector<HTMLCanvasElement>('#second')!
+  const renderers: GpuRenderer[] = []
+  const fragment: Fragment = make_fragment({
+    size: { width: 20, height: 12 }, children: [],
+    draw: [{ kind: 'rect', rect: { x: 2, y: 2, width: 10, height: 6 },
+      fill: '#ff0000', stroke: 'none', stroke_width: 0 }],
+  })
+  try {
+    const renderer = await render_gpu(fragment, { canvas: first, wasm_url, ratio: 2 })
+    renderers.push(renderer)
+    check(first.width === 40 && first.height === 24, 'Backing resolution')
+    check(first.style.width === '20px' && first.style.height === '12px', 'Logical canvas size')
+    check(pixel(first, 8, 8) === '255,0,0,255', 'One-call render pixels')
+    check(pixel(first, 0, 0) === '0,0,0,0', 'Transparent background')
+
+    const other = await create_gpu_renderer(second, { wasm_url, ratio: 1, background: '#0000ff' })
+    renderers.push(other)
+    const frame = renderer.prepare(fragment)
+    other.render(fragment)
+    check(pixel(second, 0, 0) === '0,0,255,255', 'Background color')
+    renderer.resize({ width: 40, height: 30 }, 1)
+    frame.draw()
+    check(Number(first.width) === 20 && Number(first.height) === 12, 'Retained frame after resize')
+    check(pixel(first, 4, 4) === '255,0,0,255', 'Switching GPU contexts')
+    other.render(fragment)
+    check(pixel(second, 4, 4) === '255,0,0,255', 'Second context remains usable')
+
+    const duplicate = await create_gpu_renderer(first, { wasm_url }).then(() => false, () => true)
+    check(duplicate, 'Concurrent canvas ownership')
+    check(throws(() => renderer.resize(fragment.size, 0)), 'Invalid ratio rejected')
+    frame.dispose()
+    frame.dispose()
+    check(throws(() => frame.draw()), 'Disposed picture rejected')
+    const retained = renderer.prepare(fragment)
+    renderer.dispose()
+    renderer.dispose()
+    retained.dispose()
+    check(throws(() => retained.draw()), 'Renderer disposes retained pictures')
+    check(first.isConnected, 'Canvas remains in the DOM')
+
+    const reused = await render_gpu(fragment, { canvas: first, wasm_url, ratio: 1 })
+    renderers.push(reused)
+    check(pixel(first, 4, 4) === '255,0,0,255', 'Canvas can be reused after disposal')
+    return `PASS — public rendering, pixels, ratio, background, resizing, multiple canvases, and disposal\n${reused.info.renderer}`
+  } finally {
+    for (const renderer of renderers) renderer.dispose()
+  }
+}
+
+const output = document.getElementById('result')!
+run().then(message => { output.textContent = message }, error => {
+  output.textContent = `FAIL — ${error instanceof Error ? error.stack : error}`
+  console.error(error)
+})
