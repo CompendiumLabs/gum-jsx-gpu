@@ -96,9 +96,9 @@ precision until CanvasKit's float conversion. Antialiasing can differ from SVG.
 Fill and stroke alpha are applied separately; their overlap can differ from SVG's
 element opacity semantics. The map scene uses separate fill and stroke drawings.
 
-**Live text is skipped** and counted in renderer metadata. Outlined text is already
-paths and renders normally. The benchmark scene has no text. This is an experimental
-rendering adapter, not a complete replacement for Gum's SVG backend.
+The benchmark scene has no text. The renderer supports both outlined text and
+[live glyphs with halos](../../README.md#live-text-and-halos). Renderer metadata
+counts unsupported text runs.
 
 GPU surfaces are created explicitly with `GetWebGLContext`, `MakeWebGLContext`,
 and `MakeOnScreenGLSurface`; there is no CanvasKit software-surface fallback.

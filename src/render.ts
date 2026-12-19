@@ -1,7 +1,7 @@
 import CanvasKitInit from 'canvaskit-wasm'
 import type { CanvasKit, GrDirectContext, Surface, WebGLContextHandle } from 'canvaskit-wasm'
-import type { Fragment } from '@gum-jsx/core'
-import { record_fragment } from './canvaskit-drawing'
+import { create_picker, type Fragment, type Picker } from '@gum-jsx/core'
+import { record_fragment, type FontCache } from './canvaskit-drawing'
 
 type Size = Readonly<{ width: number; height: number }>
 type GpuOptions = Readonly<{
@@ -71,11 +71,14 @@ function positive(value: number, name: string): number {
 class CanvasRenderer implements GpuRenderer {
   private surface?: Surface
   private frames = new Set<GpuFrame>()
+  private fonts: FontCache = new Map()
   private disposed = false
   private ratio?: number
   private limit: number
   private background: Float32Array
   private metadata: GpuInfo
+  private picker?: Picker
+  private size?: Size
 
   constructor(readonly canvas: HTMLCanvasElement, private kit: CanvasKit,
     private handle: WebGLContextHandle, private context: GrDirectContext,
@@ -95,6 +98,46 @@ class CanvasRenderer implements GpuRenderer {
   }
 
   get info(): GpuInfo { return { ...this.metadata } }
+
+  // Use logical page pixels even on high-DPI or CSS-scaled canvases.
+  private pointer = (event: MouseEvent) => {
+    if (!this.picker || !this.size || event.defaultPrevented || this.gl.isContextLost()) return
+    const { left, top, width, height } = this.canvas.getBoundingClientRect()
+    if (!width || !height) return
+    const point = { x: (event.clientX - left) * this.size.width / width,
+      y: (event.clientY - top) * this.size.height / height }
+    if (event.type === 'click') this.picker.click(point)
+    else this.picker.move(point)
+  }
+
+  private leave = () => { this.picker?.move(null) }
+
+  // Prepared pictures can be drawn out of order. Follow the last submitted
+  // frame even when render() immediately releases its temporary picture.
+  private bind(fragment: Fragment) {
+    if (this.picker) this.picker.update(fragment)
+    else {
+      const picker = create_picker(fragment)
+      if (!picker.interactive) return
+      this.picker = picker
+      this.canvas.addEventListener('click', this.pointer)
+      this.canvas.addEventListener('pointermove', this.pointer)
+      this.canvas.addEventListener('pointerleave', this.leave)
+      this.canvas.addEventListener('pointercancel', this.leave)
+    }
+    this.size = fragment.size
+    if (!this.picker.interactive) this.unbind()
+  }
+
+  private unbind() {
+    if (!this.picker) return
+    this.canvas.removeEventListener('click', this.pointer)
+    this.canvas.removeEventListener('pointermove', this.pointer)
+    this.canvas.removeEventListener('pointerleave', this.leave)
+    this.canvas.removeEventListener('pointercancel', this.leave)
+    this.picker = undefined
+    this.size = undefined
+  }
 
   // Context loss is explicit; callers recreate the renderer after recovery.
   private check() {
@@ -134,7 +177,7 @@ class CanvasRenderer implements GpuRenderer {
     this.check()
     const size = { width: positive(fragment.size.width, 'width'),
       height: positive(fragment.size.height, 'height') }
-    const { picture, skipped_text } = record_fragment(this.kit, fragment)
+    const { picture, skipped_text } = record_fragment(this.kit, fragment, this.fonts)
     this.metadata = { ...this.metadata, skipped_text_runs: skipped_text }
     let disposed = false
     const frame: GpuFrame = {
@@ -151,6 +194,7 @@ class CanvasRenderer implements GpuRenderer {
           canvas.drawPicture(picture)
         } finally { canvas.restore() }
         surface.flush()
+        this.bind(fragment)
         this.metadata = { ...this.metadata, skipped_text_runs: skipped_text }
       },
       dispose: () => {
@@ -174,7 +218,10 @@ class CanvasRenderer implements GpuRenderer {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.unbind()
     for (const frame of this.frames) frame.dispose()
+    for (const font of this.fonts.values()) font.delete()
+    this.fonts.clear()
     this.surface?.delete()
     this.surface = undefined
     this.context.releaseResourcesAndAbandonContext()

@@ -1,6 +1,7 @@
 import { create_gpu_renderer, render_gpu } from '@gum-jsx/gpu'
 import type { GpuRenderer } from '@gum-jsx/gpu'
-import { make_fragment } from '@gum-jsx/core'
+import { Fonts, LayoutPass, Points, Text, make_fragment, px } from '@gum-jsx/core'
+import { glyph_run } from '@gum-jsx/core/output'
 import type { Fragment } from '@gum-jsx/core'
 import wasm_url from 'canvaskit-wasm/bin/canvaskit.wasm' with { type: 'file' }
 
@@ -47,6 +48,48 @@ async function run() {
     other.render(fragment)
     check(pixel(second, 4, 4) === '255,0,0,255', 'Second context remains usable')
 
+    // Sample the left stem of a live Plex H and its outward halo separately.
+    const fonts = new Fonts()
+    await fonts.load('IBM Plex Sans')
+    const pass = new LayoutPass({ fonts: { value: fonts, version: fonts.version },
+      text_mode: { value: 'live', version: 'live' } })
+    const label = pass.layout(new Text({ children: 'H', font_size: px(64),
+      color: '#ffffff', halo_color: '#ff0000', halo_width: px(3) }))
+    const fill = label.children[0].fragment.draw[0]
+    check(fill.kind === 'text' && glyph_run(label.draw[0])?.text === fill, 'Shared halo glyphs')
+    const lettering = other.prepare(label)
+    check(lettering.skipped_text_runs === 0, 'Live font available')
+    other.render(fragment) // Release the cached font before replaying the picture.
+    lettering.draw()
+    check(pixel(second, 8, 28) === '255,255,255,255', 'Live glyph fill')
+    check(pixel(second, 4, 28) === '255,0,0,255', 'Live glyph halo')
+    check(pixel(second, 1, 28) === '0,0,255,255', 'Outside halo')
+    lettering.dispose()
+
+    // Only the visible picture is interactive, including after releasing a
+    // temporary frame. Use client coordinates with a scaled canvas.
+    let hits = ''
+    const points = new LayoutPass().layout(new Points({
+      width: px(20), height: px(12), points: [[0.2, 0.5], null, [0.8, 0.5]],
+      point_size: px(4), click: hit => { hits += hit.index },
+    }))
+    const marks = renderer.prepare(points)
+    first.style.transformOrigin = 'top left'
+    first.style.transform = 'scale(2)'
+    function click() {
+      const rect = first.getBoundingClientRect()
+      first.dispatchEvent(new MouseEvent('click', { clientX: rect.left + 32, clientY: rect.top + 12 }))
+    }
+    click()
+    check(hits === '', 'Preparing a frame leaves current targets alone')
+    marks.draw()
+    click()
+    frame.draw()
+    click()
+    renderer.render(points)
+    click()
+    check(hits === '22', 'Click uses the displayed frame and original point index')
+
     const duplicate = await create_gpu_renderer(first, { wasm_url }).then(() => false, () => true)
     check(duplicate, 'Concurrent canvas ownership')
     check(throws(() => renderer.resize(fragment.size, 0)), 'Invalid ratio rejected')
@@ -55,6 +98,8 @@ async function run() {
     check(throws(() => frame.draw()), 'Disposed picture rejected')
     const retained = renderer.prepare(fragment)
     renderer.dispose()
+    click()
+    check(hits === '22', 'Disposal removes canvas listeners')
     renderer.dispose()
     retained.dispose()
     check(throws(() => retained.draw()), 'Renderer disposes retained pictures')

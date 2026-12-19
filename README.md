@@ -3,7 +3,7 @@
 Render completed [Gum](https://github.com/CompendiumLabs/gum-jsx) fragments to a
 browser canvas using CanvasKit 0.42.0 and WebGL2. Like the PNG and PDF backends,
 this package accepts a core `Fragment` and publishes TypeScript source. It has no
-React, map data, or interaction dependency.
+React or map data dependency.
 
 ## Fragment rendering
 
@@ -44,9 +44,62 @@ surface until `dispose()` is called.
 The canvas's CSS width and height match the fragment. Backing dimensions are
 rounded up; geometry is scaled by the exact ratio. Dimensions must be positive,
 finite, and within the WebGL implementation's limits. Surface allocation repeats
-only when backing dimensions change. The renderer does not append or remove the
-canvas, change its pointer behavior, or register input handlers. For a background
-layer, set `pointer-events: none` on the canvas and align your overlay separately.
+only when backing dimensions change. The caller owns the canvas and its CSS
+pointer behavior. For a background layer, set `pointer-events: none`.
+
+## Live text and halos
+
+Load the faces before layout and choose `live` for ordinary text or `mixed`
+to keep math outlined. The renderer uses the same font bytes and positioned
+glyphs that Gum used for measurement. GPU drawing needs no browser font
+registration or second download.
+
+```ts
+import { Fonts, LayoutPass, Text, px } from '@gum-jsx/core'
+
+const fonts = new Fonts()
+await fonts.load('IBM Plex Sans')
+const pass = new LayoutPass({
+  fonts: { value: fonts, version: fonts.version },
+  text_mode: { value: 'live', version: 'live' },
+})
+const label = pass.layout(new Text({
+  children: 'A Coruña', font_size: px(18), color: '#263e43',
+  halo_color: '#fff6df', halo_width: px(1.5),
+}))
+renderer.render(label)
+```
+
+CanvasKit strokes the shaped glyphs underneath the whole paragraph before
+filling the letters. `halo_width` measures the outward extent. The renderer
+reuses faces across consecutive pictures and releases them on disposal.
+Default path-mode text continues to render as ordinary paths.
+
+Live glyphs require the in-memory fragment and a shared instance of
+`@gum-jsx/core`. JSON omits the font readers. Color emoji and text without
+positioned glyphs or a matching font source are counted in `skipped_text_runs`.
+Use `mixed` for math, or `path` for portable outline geometry. A face that
+CanvasKit cannot decode raises an error.
+
+## Picking
+
+The renderer dispatches Gum `click`, `enter`, `hover` and `leave` callbacks
+on the canvas using logical fragment coordinates. The last drawn picture
+determines the active targets. Preparing a frame leaves them unchanged, and
+releasing a picture keeps the displayed drawing interactive. Drawing a scene
+without callbacks or disposing the renderer removes the canvas listeners.
+
+```ts
+const marks = new Points({
+  width: px(400), height: px(200), points, point_size: px(10),
+  click: ({ index }) => select(points[index]),
+})
+renderer.render(new LayoutPass().layout(marks))
+```
+
+Import `Points`, `px` and `LayoutPass` from `@gum-jsx/core`. For a custom gesture
+or an overlap menu, give elements a `hit_id` and call
+`create_picker(fragment).hits(point, tolerance)` from the application.
 
 ## Wasm asset
 
@@ -113,11 +166,10 @@ lowered through core's shared output preparation. Paths and paints are shared
 within each recording. Native pictures, paths, paints, images, surfaces, and
 contexts are released explicitly.
 
-This is an experimental backend. **Live text is skipped** and counted; outlined
-text and math render as paths. Antialiasing can differ from SVG. Fill and stroke
+This is an experimental backend. Antialiasing can differ from SVG. Fill and stroke
 alpha are applied separately, so their overlap can differ from SVG element
-opacity. Fragment labels are not drawn. Input handling and React bindings belong
-to the application or an overlaid DOM/SVG layer.
+opacity. Fragment labels are not drawn. The application owns gestures and
+keyboard navigation.
 
 ## Map example and development
 
@@ -137,7 +189,7 @@ bun run --cwd gum-jsx-gpu test         # Import and consumer bundle checks
 bun run --cwd gum-jsx-gpu test:browser # Real WebGL API check at http://localhost:4194
 ```
 
-The browser check verifies actual pixels, sampling, background, retained pictures
+The browser check verifies actual pixels, live glyphs and halos, background, retained pictures
 across resizing, multiple contexts, and explicit resource disposal. The map lab
 keeps initialization outside measured samples and records a fresh picture for each
 sample; its frame elapsed measurement is not a GPU timer or sustained FPS.

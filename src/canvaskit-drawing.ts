@@ -1,9 +1,48 @@
-import type { CanvasKit, Canvas, Paint, Path, SkPicture } from 'canvaskit-wasm'
-import type { Drawing, Fragment, PathCommand, PixelRect, RectRadii } from '@gum-jsx/core'
-import { prepare_render } from '@gum-jsx/core/output'
+import type { CanvasKit, Canvas, Font, Paint, Path, SkPicture } from 'canvaskit-wasm'
+import type { Drawing, Fragment, PathCommand, PixelRect, RectRadii, TextDraw } from '@gum-jsx/core'
+import { glyph_run, prepare_render, type GlyphRun } from '@gum-jsx/core/output'
 
 type Resource = { delete(): void }
 type VectorDraw = Extract<Drawing, { kind: 'path' | 'rect' | 'ellipse' }>
+export type FontCache = Map<GlyphRun['font_data'], Font>
+
+// A run can be stroked and filled, placed repeatedly, or reused across frames.
+// Keep the shaper's glyph IDs, kerning, ligatures, and y-down offsets intact.
+type Glyphs = { ids: Uint16Array; positions: Float32Array }
+const glyphs = new WeakMap<TextDraw, Glyphs>()
+function positioned_glyphs(text: TextDraw): Glyphs {
+  const cached = glyphs.get(text)
+  if (cached) return cached
+  const run = text.glyphs!
+  const ids = new Uint16Array(run.length), positions = new Float32Array(run.length * 2)
+  run.forEach(({ id, x, y }, i) => {
+    ids[i] = id
+    positions[2 * i] = x * text.font_size
+    positions[2 * i + 1] = y * text.font_size
+  })
+  const result = { ids, positions }
+  glyphs.set(text, result)
+  return result
+}
+
+// Key by the exact source face, even when two providers use the same alias.
+// SkFont retains the typeface and each recorded draw snapshots its settings.
+function font_for(kit: CanvasKit, fonts: FontCache, run: GlyphRun): Font {
+  let font = fonts.get(run.font_data)
+  if (!font) {
+    const face = kit.Typeface.MakeTypefaceFromData(run.font_data())
+    if (!face) throw new Error(`CanvasKit could not decode ${run.text.font_family}`)
+    try { font = new kit.Font(face) } finally { face.delete() }
+    fonts.set(run.font_data, font)
+    font.setSubpixel(true)
+    font.setLinearMetrics(true)
+    font.setHinting(kit.FontHinting.None)
+    font.setEdging(kit.FontEdging.AntiAlias)
+  }
+  font.setSize(run.text.font_size)
+  font.setSkewX(run.text.font_oblique ? -Math.tan(Math.PI / 15) : 0)
+  return font
+}
 
 // Skia rects store edges; rounded rects append each corner's x/y radii.
 function rect_array(rect: PixelRect): number[] {
@@ -17,12 +56,13 @@ function rounded_rect(rect: PixelRect, radius: RectRadii): number[] {
 }
 
 // Record one picture, sharing paths and paints within this recording.
-export function record_fragment(kit: CanvasKit, fragment: Fragment): {
+export function record_fragment(kit: CanvasKit, fragment: Fragment, fonts: FontCache): {
   picture: SkPicture; skipped_text: number
 } {
   const resources: Resource[] = []
   const paths = new Map<readonly PathCommand[], Path>()
   const drawings = new Map<Drawing, (canvas: Canvas) => void>()
+  const used_fonts = new Set<GlyphRun['font_data']>()
   let skipped_text = 0
   const own = <T extends Resource>(value: T): T => { resources.push(value); return value }
 
@@ -84,8 +124,20 @@ export function record_fragment(kit: CanvasKit, fragment: Fragment): {
     const cached = drawings.get(draw)
     if (cached) return cached
     let render: (canvas: Canvas) => void
-    if (draw.kind === 'text') {
-      // Live text is currently skipped; outlined glyphs already arrive as paths.
+    const run = glyph_run(draw)
+    if (run) {
+      used_fonts.add(run.font_data)
+      const { ids, positions } = positioned_glyphs(run.text)
+      const { x, y } = run.origin
+      const { fill, opacity } = run.text
+      const paints = draw.kind === 'path' ? vector_paints(draw)
+        : fill === 'none' ? [] : [make_paint(fill, opacity)]
+      render = canvas => {
+        const font = font_for(kit, fonts, run)
+        for (const paint of paints) canvas.drawGlyphs(ids, positions, x, y, font, paint)
+      }
+    } else if (draw.kind === 'text') {
+      // Color clusters and runs without a matching source cannot use glyph IDs.
       render = () => { skipped_text++ }
     } else if (draw.kind === 'image') {
       const bytes = Uint8Array.from(atob(draw.data.split(',')[1]), char => char.charCodeAt(0))
@@ -149,7 +201,13 @@ export function record_fragment(kit: CanvasKit, fragment: Fragment): {
     return { picture: recorder.finishRecordingAsPicture(), skipped_text }
   } finally {
     recorder.delete()
-    // The completed picture retains its own references to paths, paints, and images.
+    // Pictures retain their own references. Reuse only the current faces so
+    // replacing a font provider cannot accumulate old typefaces in Wasm.
+    for (const [data, font] of fonts) {
+      if (used_fonts.has(data)) continue
+      font.delete()
+      fonts.delete(data)
+    }
     for (const resource of resources.reverse()) resource.delete()
   }
 }
